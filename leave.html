@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>LEAVE - Stable Call</title>
+    <style>
+        :root { --bg: #0a0a0a; --ui: #1a1a1a; --accent: #03dac6; --primary: #bb86fc; --error: #ff5252; }
+        * { box-sizing: border-box; font-family: -apple-system, sans-serif; }
+        body, html { height: 100%; margin: 0; background: var(--bg); color: white; overflow: hidden; }
+
+        .layer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10; background: var(--bg); }
+        .hidden { display: none !important; }
+
+        /* FIXED VIDEO GRID */
+        #video-grid { flex: 1; width: 100%; display: flex; flex-direction: column; gap: 10px; padding: 10px; justify-content: center; }
+        .video-box { position: relative; width: 100%; max-width: 450px; aspect-ratio: 16/9; background: #000; border: 1px solid #333; border-radius: 12px; overflow: hidden; margin: 0 auto; }
+        video { width: 100%; height: 100%; object-fit: cover; background: #000; display: block; }
+        
+        /* STATUS INDICATORS */
+        .status-badge { position: absolute; top: 10px; right: 10px; padding: 4px 8px; border-radius: 6px; font-size: 10px; font-weight: bold; z-index: 20; background: var(--error); display: none; }
+        .cam-badge { top: 35px; background: #444; }
+        .name-tag { position: absolute; bottom: 10px; left: 10px; background: rgba(0,0,0,0.6); padding: 4px 10px; border-radius: 6px; font-size: 11px; z-index: 20; }
+
+        /* ADMIN PANEL - HIGHER Z-INDEX */
+        #admin-panel { position: absolute; top: 10px; left: 10px; z-index: 100; }
+
+        /* CHAT SIDEBAR */
+        #chat-sidebar { position: fixed; right: 0; top: 0; bottom: 85px; width: 80%; max-width: 300px; background: var(--ui); transform: translateX(100%); transition: 0.3s; z-index: 500; border-left: 1px solid #333; display: flex; flex-direction: column; }
+        #chat-sidebar.open { transform: translateX(0); }
+        #messages { flex: 1; overflow-y: auto; padding: 15px; font-size: 14px; }
+
+        /* CONTROLS */
+        .bottom-bar { background: #111; padding: 10px 10px 30px; display: flex; gap: 5px; justify-content: center; width: 100%; border-top: 1px solid #222; }
+        .btn { padding: 10px 12px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; font-size: 12px; background: #333; color: white; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby" class="layer">
+        <h1 style="color:var(--primary)">LEAVE</h1>
+        <input type="text" id="username" placeholder="Name" style="padding:12px; border-radius:8px; background:#111; color:white; border:1px solid #333; width:260px; margin-bottom:10px;">
+        <button class="btn" style="background:var(--accent); color:black; width:260px;" onclick="init(true)">START AS HOST</button>
+        <div style="margin:10px; opacity:0.3;">— OR —</div>
+        <input type="text" id="dest-id" placeholder="Host ID" style="padding:12px; border-radius:8px; background:#111; color:white; border:1px solid #333; width:260px;">
+        <button class="btn" style="background:white; color:black; width:260px; margin-top:10px;" onclick="init(false)">JOIN CALL</button>
+        <p id="my-id" style="font-size:10px; margin-top:20px; color:#888; font-family:monospace;"></p>
+    </div>
+
+    <div id="meeting" class="layer hidden">
+        <div id="video-grid">
+            <div class="video-box">
+                <video id="local-video" autoplay muted playsinline></video>
+                <div class="name-tag">You</div>
+                <div id="l-mic-off" class="status-badge">MUTED</div>
+                <div id="l-cam-off" class="status-badge cam-badge">VIDEO OFF</div>
+            </div>
+            <div class="video-box hidden" id="remote-box">
+                <div id="admin-panel" class="hidden">
+                    <button class="btn" style="background:var(--error); padding:4px 8px; font-size:10px;" onclick="kickGuest()">KICK</button>
+                </div>
+                <video id="remote-video" autoplay playsinline></video>
+                <div id="rn" class="name-tag">Friend</div>
+                <div id="r-mic-off" class="status-badge">MUTED</div>
+                <div id="r-cam-off" class="status-badge cam-badge">VIDEO OFF</div>
+            </div>
+        </div>
+
+        <div id="chat-sidebar">
+            <div id="messages"></div>
+            <div style="padding:10px; display:flex; gap:5px; border-top:1px solid #333;">
+                <input type="text" id="chat-input" placeholder="Chat..." style="flex:1; background:#000; color:white; border:1px solid #444; padding:8px; border-radius:5px;">
+                <button onclick="sendChat()" class="btn" style="background:var(--accent); color:black;">Send</button>
+            </div>
+        </div>
+
+        <div class="bottom-bar">
+            <button class="btn" onclick="toggle('audio')">Mic</button>
+            <button class="btn" onclick="toggle('video')">Cam</button>
+            <button class="btn" onclick="handleShare()">Share</button>
+            <button class="btn" onclick="document.getElementById('chat-sidebar').classList.toggle('open')">Chat</button>
+            <button class="btn" style="background:var(--primary); color:black;" onclick="copyID()">ID</button>
+            <button class="btn" style="background:var(--error);" onclick="location.reload()">LEAVE</button>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script>
+        const peer = new Peer({ config: {'iceServers': [{ url: 'stun:stun.l.google.com:19302' }] }});
+        let localStream, dataConn, isHost = false, currentCall;
+
+        peer.on('open', id => document.getElementById('my-id').innerText = "YOUR ID: " + id);
+
+        async function init(host) {
+            isHost = host;
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                const lv = document.getElementById('local-video');
+                lv.srcObject = localStream;
+                lv.play(); // Explicit play call
+                
+                document.getElementById('lobby').classList.add('hidden');
+                document.getElementById('meeting').classList.remove('hidden');
+                
+                if(!host) {
+                    const tid = document.getElementById('dest-id').value;
+                    dataConn = peer.connect(tid, { metadata: { name: document.getElementById('username').value } });
+                    setupData(dataConn);
+                }
+            } catch (e) { alert("Enable Camera to start."); }
+        }
+
+        peer.on('connection', conn => {
+            dataConn = conn;
+            setupData(conn);
+            if(isHost) {
+                document.getElementById('admin-panel').classList.remove('hidden');
+                conn.on('open', () => conn.send({type: 'accepted'}));
+            }
+        });
+
+        function setupData(conn) {
+            conn.on('data', data => {
+                if(data.type === 'accepted') startCall(conn.peer);
+                if(data.type === 'chat') addMsg(data.user, data.msg);
+                if(data.type === 'kick') location.reload();
+                if(data.type === 'status') {
+                    document.getElementById('r-mic-off').style.display = data.mic ? 'none' : 'block';
+                    document.getElementById('r-cam-off').style.display = data.cam ? 'none' : 'block';
+                }
+            });
+        }
+
+        function startCall(id) {
+            currentCall = peer.call(id, localStream, { metadata: { name: document.getElementById('username').value } });
+            currentCall.on('stream', s => attachRemote(s, "Host"));
+        }
+
+        peer.on('call', call => {
+            currentCall = call;
+            call.answer(localStream);
+            call.on('stream', s => attachRemote(s, call.metadata.name));
+        });
+
+        function attachRemote(stream, name) {
+            document.getElementById('remote-box').classList.remove('hidden');
+            const rv = document.getElementById('remote-video');
+            rv.srcObject = stream;
+            rv.play().catch(e => console.log("Autoplay blocked, waiting for interaction."));
+            document.getElementById('rn').innerText = name || "Friend";
+        }
+
+        function sendChat() {
+            const txt = document.getElementById('chat-input').value;
+            if(!txt) return;
+            const u = document.getElementById('username').value || "You";
+            addMsg("You", txt);
+            if(dataConn && dataConn.open) dataConn.send({ type: 'chat', user: u, msg: txt });
+            document.getElementById('chat-input').value = "";
+        }
+
+        function addMsg(u, m) {
+            const b = document.getElementById('messages');
+            b.innerHTML += `<div><strong>${u}:</strong> ${m}</div>`;
+            b.scrollTop = b.scrollHeight;
+        }
+
+        function toggle(type) {
+            const track = type === 'audio' ? localStream.getAudioTracks()[0] : localStream.getVideoTracks()[0];
+            track.enabled = !track.enabled;
+            
+            if(type === 'audio') document.getElementById('l-mic-off').style.display = track.enabled ? 'none' : 'block';
+            if(type === 'video') document.getElementById('l-cam-off').style.display = track.enabled ? 'none' : 'block';
+
+            if(dataConn && dataConn.open) dataConn.send({
+                type: 'status', 
+                mic: localStream.getAudioTracks()[0].enabled, 
+                cam: localStream.getVideoTracks()[0].enabled 
+            });
+        }
+
+        async function handleShare() {
+            const s = await navigator.mediaDevices.getDisplayMedia({ video: true });
+            const t = s.getVideoTracks()[0];
+            document.getElementById('local-video').srcObject = s;
+            if(currentCall) currentCall.peerConnection.getSenders().find(x => x.track.kind === 'video').replaceTrack(t);
+            t.onended = async () => {
+                const c = await navigator.mediaDevices.getUserMedia({ video: true });
+                document.getElementById('local-video').srcObject = c;
+                if(currentCall) currentCall.peerConnection.getSenders().find(x => x.track.kind === 'video').replaceTrack(c.getVideoTracks()[0]);
+            };
+        }
+
+        function kickGuest() { if(dataConn) dataConn.send({type: 'kick'}); location.reload(); }
+        function copyID() { navigator.clipboard.writeText(peer.id); alert("ID Copied"); }
+    </script>
+</body>
+</html>
